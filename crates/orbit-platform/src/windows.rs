@@ -1,5 +1,5 @@
 use super::*;
-use anyhow::{Context as _, ensure};
+use anyhow::{Context as _, bail, ensure};
 use orbit_core::actions::required;
 use std::{
     path::{Path, PathBuf},
@@ -37,14 +37,70 @@ fn shell(path: impl AsRef<std::ffi::OsStr>) -> Result<()> {
 pub fn foreground() -> usize {
     unsafe { GetForegroundWindow() as usize }
 }
+// COM is initialized on each worker that uses Shell item operations.
+struct ComApartment;
+impl ComApartment {
+    fn new() -> Result<Self> {
+        unsafe {
+            ::windows::Win32::System::Com::CoInitializeEx(
+                None,
+                ::windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+            )
+            .ok()?;
+        }
+        Ok(Self)
+    }
+}
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        unsafe {
+            ::windows::Win32::System::Com::CoUninitialize();
+        }
+    }
+}
+fn recycle(paths: &[PathBuf]) -> Result<()> {
+    use ::windows::{
+        Win32::{System::Com::*, UI::Shell as shell_api},
+        core::PCWSTR,
+    };
+    let _apartment = ComApartment::new()?;
+    unsafe {
+        let op: shell_api::IFileOperation =
+            CoCreateInstance(&shell_api::FileOperation, None, CLSCTX_INPROC_SERVER)?;
+        // Recycle-on-delete with no fallback to permanent deletion. Keep native error prompts.
+        op.SetOperationFlags(
+            shell_api::FOFX_RECYCLEONDELETE
+                | shell_api::FOF_ALLOWUNDO
+                | shell_api::FOF_WANTNUKEWARNING,
+        )?;
+        for path in paths {
+            let p = wide(path.canonicalize()?);
+            let item: shell_api::IShellItem =
+                shell_api::SHCreateItemFromParsingName(PCWSTR(p.as_ptr()), None)?;
+            op.DeleteItem(&item, None)?;
+        }
+        op.PerformOperations()?;
+        ensure!(
+            !op.GetAnyOperationsAborted()?.as_bool(),
+            "Recycle operation cancelled"
+        );
+    }
+    Ok(())
+}
 pub fn execute(native: &Native, id: &str, ctx: &Context, p: &Params) -> Result<Outcome> {
     match id {
+        "orbit.settings" => {
+            Command::new(std::env::current_exe()?)
+                .arg("--settings")
+                .spawn()?;
+        }
         "file.open" => {
             for path in &ctx.files {
                 shell(path)?;
             }
         }
         "file.reveal" => {
+            let _apartment = ComApartment::new()?;
             for path in &ctx.files {
                 let item = wide(path);
                 let pidl = unsafe { ILCreateFromPathW(item.as_ptr()) };
@@ -54,22 +110,7 @@ pub fn execute(native: &Native, id: &str, ctx: &Context, p: &Params) -> Result<O
                 ensure!(hr >= 0, "Explorer request failed: {hr:#x}");
             }
         }
-        "file.trash" => {
-            let mut paths = vec![];
-            for p in &ctx.files {
-                paths.extend(wide(p.canonicalize()?));
-            }
-            paths.push(0);
-            let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
-            op.wFunc = FO_DELETE;
-            op.pFrom = paths.as_ptr();
-            op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI) as u16;
-            let code = unsafe { SHFileOperationW(&mut op) };
-            ensure!(
-                code == 0 && op.fAnyOperationsAborted == 0,
-                "Recycle operation failed or was cancelled ({code})"
-            );
-        }
+        "file.trash" => recycle(&ctx.files)?,
         "launch.explorer" => shell(
             ctx.directory()
                 .map(Path::to_path_buf)
@@ -120,7 +161,7 @@ pub fn execute(native: &Native, id: &str, ctx: &Context, p: &Params) -> Result<O
             Command::new("taskmgr.exe").spawn()?;
         }
         "system.lock" => ensure!(
-            unsafe { LockWorkStation() } != 0,
+            unsafe { windows_sys::Win32::System::Shutdown::LockWorkStation() } != 0,
             "Windows refused workstation lock"
         ),
         id if id.starts_with("system.") => {
@@ -249,7 +290,7 @@ pub fn position(size: [f32; 2]) -> Option<[f32; 2]> {
 }
 pub fn reduced_motion() -> bool {
     unsafe {
-        let mut enabled: BOOL = 1;
+        let mut enabled: i32 = 1;
         SystemParametersInfoW(
             SPI_GETCLIENTAREAANIMATION,
             0,
@@ -304,10 +345,9 @@ pub fn applications() -> Vec<(String, PathBuf)> {
                 } else if path
                     .extension()
                     .is_some_and(|s| s.eq_ignore_ascii_case("lnk"))
+                    && let Some(name) = path.file_stem()
                 {
-                    if let Some(name) = path.file_stem() {
-                        out.push((name.to_string_lossy().into_owned(), path.clone()));
-                    }
+                    out.push((name.to_string_lossy().into_owned(), path.clone()));
                 }
             }
         }

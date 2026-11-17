@@ -504,6 +504,8 @@ pub struct Outcome {
     pub outputs: Vec<PathBuf>,
     pub clipboard: Option<String>,
     pub failures: Vec<String>,
+    #[serde(default)]
+    pub cancelled: bool,
 }
 impl Outcome {
     pub fn text(s: impl Into<String>) -> Self {
@@ -512,6 +514,41 @@ impl Outcome {
             clipboard: Some(s.into()),
             ..Self::default()
         }
+    }
+}
+/// One entry point for built-ins, trusted commands and configured workflows.
+pub struct Engine<'a> {
+    pub config: &'a crate::config::Config,
+    pub platform: &'a dyn Platform,
+}
+impl Engine<'_> {
+    pub fn run(
+        &self,
+        id: &str,
+        ctx: &Context,
+        params: &Params,
+        cancel: &Cancellation,
+        confirmed: bool,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<Outcome> {
+        if let Some(name) = id.strip_prefix("command:") {
+            return self
+                .config
+                .commands
+                .get(name)
+                .context("Command not found")?
+                .execute(ctx, cancel, confirmed)
+                .map(Outcome::text);
+        }
+        if let Some(name) = id.strip_prefix("workflow:") {
+            return self
+                .config
+                .workflows
+                .get(name)
+                .context("Workflow not found")?
+                .execute(self.config, ctx, cancel, confirmed, self.platform, progress);
+        }
+        execute(id, ctx, params, cancel, confirmed, self.platform)
     }
 }
 pub fn execute(
@@ -642,7 +679,10 @@ fn batch(
     let mut messages = vec![];
     let mut ok = 0;
     for path in &ctx.files {
-        cancel.check()?;
+        if cancel.check().is_err() {
+            result.cancelled = true;
+            break;
+        }
         match op(path) {
             Ok((out, msg)) => {
                 ok += 1;
@@ -657,6 +697,11 @@ fn batch(
         }
     }
     result.message = format!("{ok} succeeded, {} failed", result.failures.len());
+    if result.cancelled {
+        result
+            .message
+            .push_str("; cancelled, completed outputs preserved");
+    }
     if !messages.is_empty() {
         result.clipboard = Some(messages.join("\n"));
     }
@@ -973,4 +1018,25 @@ pub fn fuzzy_score(query: &str, label: &str) -> Option<i32> {
         }
     }
     Some(score + if name.starts_with(&q) { 20 } else { 0 })
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    #[test]
+    fn cancel_keeps_completed_outputs_in_summary() {
+        let ctx = Context {
+            files: vec!["one".into(), "two".into()],
+            ..Default::default()
+        };
+        let cancel = Cancellation::default();
+        let out = batch(&ctx, &cancel, |p| {
+            cancel.cancel();
+            Ok((Some(p.to_path_buf()), String::new()))
+        })
+        .unwrap();
+        assert!(out.cancelled);
+        assert_eq!(out.outputs, vec![PathBuf::from("one")]);
+        assert!(out.message.contains("1 succeeded"));
+    }
 }

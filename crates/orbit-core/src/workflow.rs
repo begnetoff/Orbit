@@ -46,7 +46,14 @@ impl Workflow {
         let mut current = ctx.clone();
         let mut result = Outcome::default();
         for (index, step) in self.steps.iter().enumerate() {
-            cancel.check()?;
+            if cancel.check().is_err() {
+                result.cancelled = true;
+                result.message = format!(
+                    "Cancelled before step {}; completed outputs preserved",
+                    index + 1
+                );
+                return Ok(result);
+            }
             progress(index, self.steps.len());
             if step.only_if_files_exist
                 && (current.files.is_empty() || current.files.iter().any(|p| !p.exists()))

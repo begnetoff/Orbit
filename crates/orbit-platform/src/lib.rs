@@ -1,5 +1,7 @@
 //! All native operations are explicit, on demand, and fail visibly on unsupported hosts.
-use anyhow::{Result, bail};
+use anyhow::Result;
+#[cfg(not(windows))]
+use anyhow::bail;
 use orbit_core::{
     actions::{Outcome, Params, Platform},
     context::Context,

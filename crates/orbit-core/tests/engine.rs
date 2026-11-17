@@ -334,3 +334,80 @@ fn rename_collision_preserves_both_files() {
     assert_eq!(fs::read_to_string(a).unwrap(), "A");
     assert_eq!(fs::read_to_string(b).unwrap(), "B");
 }
+#[cfg(unix)]
+#[test]
+fn trusted_command_runs_literal_arguments_and_timeout_terminates() {
+    let spec = CommandSpec {
+        program: "/usr/bin/printf".into(),
+        args: vec!["%s".into(), "a b;$(should-not-run)".into()],
+        trusted: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        spec.execute(&Context::default(), &Default::default(), true)
+            .unwrap(),
+        "a b;$(should-not-run)"
+    );
+    let timeout = CommandSpec {
+        program: "/bin/sleep".into(),
+        args: vec!["5".into()],
+        timeout_secs: 1,
+        trusted: true,
+        ..Default::default()
+    };
+    let start = std::time::Instant::now();
+    assert!(
+        timeout
+            .execute(&Context::default(), &Default::default(), true)
+            .is_err()
+    );
+    assert!(start.elapsed() < std::time::Duration::from_secs(3));
+}
+#[test]
+fn text_file_conversion_preserves_source_and_workflow_partial_errors_are_visible() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("data.json");
+    fs::write(&p, "{\"a\":1}").unwrap();
+    let c = Context {
+        files: vec![p.clone()],
+        ..Default::default()
+    };
+    let result = run("text.json", &c, &Params::new()).unwrap();
+    assert!(
+        fs::read_to_string(&result.outputs[0])
+            .unwrap()
+            .contains("\n")
+    );
+    assert_eq!(fs::read_to_string(&p).unwrap(), "{\"a\":1}");
+    let w = Workflow {
+        steps: vec![
+            Step {
+                action: "image.png".into(),
+                params: Params::new(),
+                continue_on_error: false,
+                use_outputs: false,
+                only_if_files_exist: false,
+            },
+            Step {
+                action: "file.delete".into(),
+                params: Params::new(),
+                continue_on_error: false,
+                use_outputs: false,
+                only_if_files_exist: false,
+            },
+        ],
+    };
+    let out = w
+        .execute(
+            &Config::default(),
+            &c,
+            &Default::default(),
+            true,
+            &NoPlatform,
+            |_, _| {},
+        )
+        .unwrap();
+    assert_eq!(out.failures.len(), 1);
+    assert!(p.exists());
+    assert!(out.message.contains("Stopped"));
+}

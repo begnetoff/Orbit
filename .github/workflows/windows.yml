@@ -28,7 +28,7 @@ jobs:
           Copy-Item target/release/orbit.exe,README.md,LICENSE dist/Orbit
           Copy-Item docs dist/Orbit -Recurse
           Compress-Archive dist/Orbit/* dist/Orbit-Portable-x64.zip
-          & 'C:/Program Files (x86)/NSIS/makensis.exe' /DEXE=../target/release/orbit.exe /DOUTPUT=../dist/Orbit-Setup-x64.exe packaging/orbit.nsi
+          & 'C:/Program Files (x86)/NSIS/makensis.exe' /WX /DEXE=../target/release/orbit.exe /DOUTPUT=../dist/Orbit-Setup-x64.exe packaging/orbit.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-FileHash dist/*.exe,dist/*.zip -Algorithm SHA256 | Format-List | Out-File dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4

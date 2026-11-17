@@ -105,16 +105,28 @@ fn run() -> Result<()> {
                     files,
                     text: text.unwrap_or_default(),
                 };
-                let out = actions::execute(
+                let config = if path.exists() {
+                    Config::load(&path)?
+                } else {
+                    Config::default()
+                };
+                let out = actions::Engine {
+                    config: &config,
+                    platform: &native,
+                }
+                .run(
                     &action,
                     &ctx,
                     &params.into_iter().collect::<Params>(),
                     &Cancellation::default(),
                     confirm,
-                    &native,
+                    |_, _| {},
                 )?;
                 println!("{}", serde_json::to_string_pretty(&out)?);
-                anyhow::ensure!(out.failures.is_empty(), "Some operations failed");
+                anyhow::ensure!(
+                    out.failures.is_empty() && !out.cancelled,
+                    "Some operations failed or were cancelled"
+                );
             }
             Command::Workflow {
                 name,
@@ -135,7 +147,10 @@ fn run() -> Result<()> {
                     |_, _| {},
                 )?;
                 println!("{}", serde_json::to_string_pretty(&out)?);
-                anyhow::ensure!(out.failures.is_empty(), "Workflow failed");
+                anyhow::ensure!(
+                    out.failures.is_empty() && !out.cancelled,
+                    "Workflow failed or was cancelled"
+                );
             }
             Command::CheckConfig { path: other } => {
                 let c = Config::load(&other.unwrap_or(path))?;

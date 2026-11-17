@@ -1,5 +1,6 @@
 Unicode true
 !include "MUI2.nsh"
+!include "x64.nsh"
 !ifndef EXE
   !define EXE "..\target\release\orbit.exe"
 !endif
@@ -33,7 +34,7 @@ Section "Orbit application (required)" SecCore
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Orbit" "DisplayName" "Orbit (alpha)"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Orbit" "DisplayVersion" "0.1.0-alpha.1"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Orbit" "UninstallString" '$"$INSTDIR\Uninstall.exe$"'
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Orbit" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Orbit" "InstallLocation" "$INSTDIR"
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Orbit" "NoModify" 1
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Orbit" "NoRepair" 1
@@ -42,11 +43,11 @@ Section /o "Explorer context menu (classic)" SecExplorer
   WriteRegStr HKCU "Software\Classes\*\shell\Orbit" "" "Open with Orbit"
   WriteRegStr HKCU "Software\Classes\*\shell\Orbit" "Icon" "$INSTDIR\orbit.exe"
   WriteRegStr HKCU "Software\Classes\*\shell\Orbit" "MultiSelectModel" "Document"
-  WriteRegStr HKCU "Software\Classes\*\shell\Orbit\command" "" '$"$INSTDIR\orbit.exe$" $"%1$"'
+  WriteRegStr HKCU "Software\Classes\*\shell\Orbit\command" "" '"$INSTDIR\orbit.exe" "%1"'
   WriteRegStr HKCU "Software\Classes\Directory\shell\Orbit" "" "Open with Orbit"
-  WriteRegStr HKCU "Software\Classes\Directory\shell\Orbit\command" "" '$"$INSTDIR\orbit.exe$" $"%1$"'
+  WriteRegStr HKCU "Software\Classes\Directory\shell\Orbit\command" "" '"$INSTDIR\orbit.exe" "%1"'
   WriteRegStr HKCU "Software\Classes\Directory\Background\shell\Orbit" "" "Open Orbit here"
-  WriteRegStr HKCU "Software\Classes\Directory\Background\shell\Orbit\command" "" '$"$INSTDIR\orbit.exe$" $"%V$"'
+  WriteRegStr HKCU "Software\Classes\Directory\Background\shell\Orbit\command" "" '"$INSTDIR\orbit.exe" "%V"'
 SectionEnd
 Section /o "Shortcut hotkey Ctrl+Alt+O (Windows managed)" SecShortcut
   CreateShortCut "$SMPROGRAMS\Orbit\Orbit.lnk" "$INSTDIR\orbit.exe" "" "" 0 SW_SHOWNORMAL "CONTROL|ALT|O"
@@ -66,3 +67,10 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   ; Settings under APPDATA\Orbit are deliberately preserved, including backups.
 SectionEnd
+
+Function .onInit
+  ${IfNot} ${RunningX64}
+    MessageBox MB_ICONSTOP "Orbit requires 64-bit Windows."
+    Abort
+  ${EndIf}
+FunctionEnd

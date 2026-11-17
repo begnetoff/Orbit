@@ -81,5 +81,5 @@ pub fn read_text(path: &Path) -> Result<String> {
         fs::metadata(path)?.len() <= 16 * 1024 * 1024,
         "Text input exceeds 16 MiB limit"
     );
-    Ok(fs::read_to_string(path).context("Expected UTF-8 text")?)
+    fs::read_to_string(path).context("Expected UTF-8 text")
 }

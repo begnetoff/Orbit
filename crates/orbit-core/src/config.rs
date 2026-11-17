@@ -231,6 +231,10 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let bytes = crate::io::read_text(path)?;
         let mut value: serde_json::Value = serde_json::from_str(&bytes)?;
+        ensure!(
+            value.get("schema").and_then(|v| v.as_u64()).is_some(),
+            "Missing or invalid configuration schema"
+        );
         if value.get("schema").and_then(|v| v.as_u64()) == Some(0) {
             let backup = path.with_extension("v0.backup.json");
             if !backup.exists() {

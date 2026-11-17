@@ -1,11 +1,10 @@
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, RichText, Sense, Stroke, Vec2};
 use orbit_core::{
     actions::{self, Outcome, Params},
     config::{Config, History, Mode, Sector},
     context::Context,
     io::Cancellation,
-    scripts::CommandSpec,
-    workflow::{Step, Workflow},
+    workflow::Step,
 };
 use std::{
     path::PathBuf,
@@ -53,7 +52,6 @@ pub struct Orbit {
     hover: Option<usize>,
     hover_start: Instant,
     menu: Vec<String>,
-    drag: Option<usize>,
     command_name: String,
     workflow_name: String,
     applications: Vec<(String, PathBuf)>,
@@ -73,6 +71,16 @@ impl Orbit {
         error: Option<String>,
     ) -> Self {
         cc.egui_ctx.set_zoom_factor(config.ui_scale);
+        Self::state(config, path, context, native, settings, error)
+    }
+    fn state(
+        config: Config,
+        path: PathBuf,
+        context: Context,
+        native: orbit_platform::Native,
+        settings: bool,
+        error: Option<String>,
+    ) -> Self {
         Self {
             export_path: path
                 .with_file_name("orbit-export.json")
@@ -100,7 +108,6 @@ impl Orbit {
             hover: None,
             hover_start: Instant::now(),
             menu: vec![],
-            drag: None,
             command_name: "My command".into(),
             workflow_name: "My workflow".into(),
             applications: vec![],
@@ -205,35 +212,14 @@ impl Orbit {
             || id == "file.open"
             || id == "file.reveal";
         std::thread::spawn(move || {
-            let result = (|| -> anyhow::Result<Outcome> {
-                if let Some(name) = id.strip_prefix("command:") {
-                    let command = config
-                        .commands
-                        .get(name)
-                        .ok_or_else(|| anyhow::anyhow!("Command not found"))?;
-                    return command
-                        .execute(&context, &stop, confirmed)
-                        .map(Outcome::text);
-                }
-                if let Some(name) = id.strip_prefix("workflow:") {
-                    let workflow = config
-                        .workflows
-                        .get(name)
-                        .ok_or_else(|| anyhow::anyhow!("Workflow not found"))?;
-                    return workflow.execute(
-                        &config,
-                        &context,
-                        &stop,
-                        confirmed,
-                        &native,
-                        |a, b| {
-                            let _ = tx.send(Event::Progress(a, b));
-                            repaint.request_repaint();
-                        },
-                    );
-                }
-                actions::execute(&id, &context, &sector.params, &stop, confirmed, &native)
-            })()
+            let result = actions::Engine {
+                config: &config,
+                platform: &native,
+            }
+            .run(&id, &context, &sector.params, &stop, confirmed, |a, b| {
+                let _ = tx.send(Event::Progress(a, b));
+                repaint.request_repaint();
+            })
             .map_err(|e| format!("{e:#}"));
             let _ = tx.send(Event::Done(result));
             repaint.request_repaint();
@@ -258,7 +244,7 @@ impl Orbit {
             self.job = None;
             match result {
                 Ok(out) => {
-                    self.error = !out.failures.is_empty();
+                    self.error = !out.failures.is_empty() || out.cancelled;
                     self.status = out.message.clone();
                     if out.clipboard.is_none()
                         && out.outputs.is_empty()
@@ -331,7 +317,7 @@ impl Orbit {
     fn header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, accent: Color32) {
         ui.horizontal(|ui| {
             let brand = ui.add(
-                egui::Label::new(RichText::new("◉  O R B I T").size(20.).color(accent))
+                egui::Label::new(RichText::new("O  O R B I T").size(20.).color(accent))
                     .sense(Sense::drag()),
             );
             if brand.drag_started() {
@@ -401,7 +387,7 @@ impl Orbit {
             ui.allocate_exact_size(Vec2::new(available, available.min(460.)), Sense::click());
         let center = rect.center();
         let mut geometry = self.config.radial;
-        let fit = (available / 2. - 20.) / geometry.outer;
+        let fit = (available.min(460.) / 2. - 20.) / geometry.outer;
         geometry.outer *= fit;
         geometry.inner *= fit;
         geometry.gap *= fit;
@@ -415,7 +401,11 @@ impl Orbit {
         if t < 1. {
             ui.ctx().request_repaint();
         }
-        let scale = 0.94 + 0.06 * (1. - (1. - t).powi(3));
+        let close_scale = self
+            .closing
+            .map(|i| 1. - 0.06 * (i.elapsed().as_secs_f32() / 0.1).min(1.))
+            .unwrap_or(1.);
+        let scale = (0.94 + 0.06 * (1. - (1. - t).powi(3))) * close_scale;
         geometry.outer *= scale;
         geometry.inner *= scale;
         let pointer = ui.ctx().pointer_hover_pos();
@@ -538,16 +528,21 @@ impl Orbit {
             let point = ui.ctx().pointer_interact_pos();
             if let Some(index) =
                 point.and_then(|p| geometry.hit(p.x - center.x, p.y - center.y, sectors.len()))
+                && preview
             {
-                if preview {
-                    self.assign(index, &payload);
-                }
+                self.assign(index, &payload);
             }
         }
         if hit.is_some() {
             response.clone().on_hover_text(&sectors[hovered].tooltip);
         }
         if response.clicked() {
+            if !preview
+                && hit.is_none()
+                && pointer.is_some_and(|p| p.distance(center) > geometry.outer + 8.)
+            {
+                self.close(ui.ctx());
+            }
             if let Some(index) = hit {
                 return Some(index);
             }
@@ -721,38 +716,27 @@ impl Orbit {
                 };
                 ui.with_layout(layout, |ui| {
                     for (i, s) in sectors.iter().enumerate() {
-                        let source = ui.dnd_drag_source(
-                            egui::Id::new(("dock", i)),
+                        let hover = ui.rect_contains_pointer(ui.available_rect_before_wrap());
+                        let size = self.config.dock_size
+                            + if hover && !self.config.reduced_motion {
+                                4.
+                            } else {
+                                0.
+                            };
+                        let source = drag_button(
+                            ui,
+                            &format!("{}\n{}", s.icon, truncate(&s.label, 12)),
+                            [size, size],
                             format!("sector:{i}"),
-                            |ui| {
-                                let hover =
-                                    ui.rect_contains_pointer(ui.available_rect_before_wrap());
-                                let size = self.config.dock_size
-                                    + if hover && !self.config.reduced_motion {
-                                        4.
-                                    } else {
-                                        0.
-                                    };
-                                ui.add_sized(
-                                    [size, size],
-                                    egui::Button::new(
-                                        RichText::new(format!(
-                                            "{}\n{}",
-                                            s.icon,
-                                            truncate(&s.label, 12)
-                                        ))
-                                        .size(14.),
-                                    ),
-                                )
-                            },
+                            i == self.keyboard,
                         );
-                        if source.inner.clicked() {
+                        if source.clicked() {
                             clicked = Some(i);
                         }
-                        if let Some(payload) = source.inner.dnd_release_payload::<String>() {
+                        if let Some(payload) = source.dnd_release_payload::<String>() {
                             self.assign(i, &payload);
                         }
-                        source.inner.on_hover_text(&s.tooltip);
+                        source.on_hover_text(&s.tooltip);
                     }
                 });
                 ui.add_space(80.);
@@ -848,22 +832,17 @@ impl Orbit {
                         .filter(|s| actions::fuzzy_score(&self.action_search, &s.label).is_some())
                         .collect::<Vec<_>>()
                     {
-                        let source = ui.dnd_drag_source(
-                            egui::Id::new(("library", &s.action)),
+                        let source = drag_button(
+                            ui,
+                            &s.label,
+                            [ui.available_width(), 35.],
                             s.action.clone(),
-                            |ui| {
-                                ui.add_sized(
-                                    [ui.available_width(), 35.],
-                                    egui::Button::new(&s.label),
-                                )
-                            },
+                            false,
                         );
-                        if source.inner.clicked() {
+                        if source.clicked() {
                             self.assign(self.selected, &s.action);
                         }
-                        source
-                            .inner
-                            .on_hover_text(format!("{}\n{}", s.action, s.tooltip));
+                        source.on_hover_text(format!("{}\n{}", s.action, s.tooltip));
                     }
                 });
             cols[1].heading("Your menu");
@@ -905,17 +884,18 @@ impl Orbit {
             });
             let sectors = self.config.profiles[self.config.active].sectors.clone();
             for (i, s) in sectors.iter().enumerate() {
-                let src = cols[1].dnd_drag_source(
-                    egui::Id::new(("sector", i)),
+                let width = cols[1].available_width();
+                let src = drag_button(
+                    &mut cols[1],
+                    &format!("{}   {}", i + 1, s.label),
+                    [width, 20.],
                     format!("sector:{i}"),
-                    |ui| {
-                        ui.selectable_label(i == self.selected, format!("{}   {}", i + 1, s.label))
-                    },
+                    i == self.selected,
                 );
-                if src.inner.clicked() {
+                if src.clicked() {
                     self.selected = i;
                 }
-                if let Some(payload) = src.inner.dnd_release_payload::<String>() {
+                if let Some(payload) = src.dnd_release_payload::<String>() {
                     self.assign(i, &payload);
                 }
             }
@@ -1100,10 +1080,10 @@ impl Orbit {
                             edit_params(ui, &mut s.params, &s.action);
                         });
                     }
-                    if let Some(i) = remove {
-                        if sectors.len() > 1 {
-                            sectors.remove(i);
-                        }
+                    if let Some(i) = remove
+                        && sectors.len() > 1
+                    {
+                        sectors.remove(i);
                     }
                     if sectors.len() < 12 && ui.button("+ Sector").clicked() {
                         sectors.push(Sector::new("Settings", "+", "orbit.settings"));
@@ -1208,7 +1188,8 @@ impl Orbit {
         let mut remove = None;
         for (name, c) in &mut self.config.commands {
             ui.push_id(name,|ui|{ui.collapsing(name,|ui|{
-            let mut path=c.program.to_string_lossy().into_owned();ui.label("Program / interpreter (full path)");ui.horizontal(|ui|{if ui.text_edit_singleline(&mut path).changed(){c.program=PathBuf::from(&path);c.trusted=false;}if ui.button("Browse").clicked(){if let Some(p)=rfd::FileDialog::new().pick_file(){c.program=p;c.trusted=false;}}});
+            let mut path=c.program.to_string_lossy().into_owned();ui.label("Program / interpreter (full path)");ui.horizontal(|ui|{if ui.text_edit_singleline(&mut path).changed(){c.program=PathBuf::from(&path);c.trusted=false;}
+if ui.button("Browse").clicked()&& let Some(p)=rfd::FileDialog::new().pick_file(){c.program=p;c.trusted=false;}});
             ui.label("Arguments · one per line; no quote escaping needed");let mut args=c.args.join("\n");if ui.add(egui::TextEdit::multiline(&mut args).desired_width(650.).desired_rows(3)).changed(){c.args=args.lines().map(String::from).collect();c.trusted=false;}
             ui.label(RichText::new("{file}  {files} (whole argument)  {directory}  {filename}  {extension}  {timestamp}  {clipboard}").small().weak());
             let mut dir=c.directory.as_ref().map(|p|p.to_string_lossy().into_owned()).unwrap_or_default();ui.horizontal(|ui|{ui.label("Working directory");if ui.text_edit_singleline(&mut dir).changed(){c.directory=if dir.is_empty(){None}else{Some(PathBuf::from(dir))};c.trusted=false;}});
@@ -1349,18 +1330,17 @@ impl Orbit {
                 self.message(self.config.save(&p).map(|_| "Exported configuration"));
             }
         }
-        if ui.button("Choose configuration to import…").clicked() {
-            if let Some(p) = rfd::FileDialog::new()
+        if ui.button("Choose configuration to import…").clicked()
+            && let Some(p) = rfd::FileDialog::new()
                 .add_filter("Orbit configuration", &["json"])
                 .pick_file()
-            {
-                match Config::import(&p) {
-                    Ok(c) => {
-                        self.import_preview = Some(c);
-                        self.status = "Review import below".into();
-                    }
-                    Err(e) => self.message(Err::<String, _>(e)),
+        {
+            match Config::import(&p) {
+                Ok(c) => {
+                    self.import_preview = Some(c);
+                    self.status = "Review import below".into();
                 }
+                Err(e) => self.message(Err::<String, _>(e)),
             }
         }
         if let Some(c) = self.import_preview.clone() {
@@ -1489,15 +1469,15 @@ impl Orbit {
     }
     fn context_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if ui.button("+ Files").clicked() {
-                if let Some(paths) = rfd::FileDialog::new().pick_files() {
-                    self.context.files = paths;
-                }
+            if ui.button("+ Files").clicked()
+                && let Some(paths) = rfd::FileDialog::new().pick_files()
+            {
+                self.context.files = paths;
             }
-            if ui.button("+ Folder").clicked() {
-                if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                    self.context.files = vec![path];
-                }
+            if ui.button("+ Folder").clicked()
+                && let Some(path) = rfd::FileDialog::new().pick_folder()
+            {
+                self.context.files = vec![path];
             }
             ui.label(RichText::new(format!("{} selected", self.context.files.len())).weak());
             if !self.context.files.is_empty() && ui.small_button("Clear").clicked() {
@@ -1533,8 +1513,8 @@ impl Orbit {
             egui::Window::new("Review before running").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER,[0.,0.]).show(ctx,|ui|{
                 ui.heading(&sector.label);ui.label(&sector.action);ui.label(format!("{} selected path(s)",self.context.files.len()));egui::ScrollArea::vertical().max_height(180.).show(ui,|ui|{for p in &self.context.files{ui.label(p.to_string_lossy());}});
                 for (k,v) in &sector.params{ui.label(format!("{k}: {v}"));}
-                if let Some(name)=sector.action.strip_prefix("command:"){if let Some(c)=self.config.commands.get(name){ui.colored_label(Color32::from_rgb(226,183,104),"Runs with your user permissions. This is not a sandbox.");ui.label(format!("Program: {}",c.program.display()));match c.expand(&self.context){Ok(args)=>for arg in args{ui.label(format!("Argument: {arg}"));},Err(e)=>{ui.label(e.to_string());}}if !c.trusted{ui.label("Disabled: trust it in Commands settings before running.");}}}
-                if let Some(name)=sector.action.strip_prefix("workflow:"){if let Some(w)=self.config.workflows.get(name){ui.label("This confirmation authorizes the following sequence, including any destructive steps:");for (i,s) in w.steps.iter().enumerate(){ui.label(format!("{}. {} {:?}",i+1,s.action,s.params));}}}
+                if let Some(name)=sector.action.strip_prefix("command:")&& let Some(c)=self.config.commands.get(name){ui.colored_label(Color32::from_rgb(226,183,104),"Runs with your user permissions. This is not a sandbox.");ui.label(format!("Program: {}",c.program.display()));match c.expand(&self.context){Ok(args)=>for arg in args{ui.label(format!("Argument: {arg}"));},Err(e)=>{ui.label(e.to_string());}}if !c.trusted{ui.label("Disabled: trust it in Commands settings before running.");}}
+                if let Some(name)=sector.action.strip_prefix("workflow:")&& let Some(w)=self.config.workflows.get(name){ui.label("This confirmation authorizes the following sequence, including any destructive steps:");for (i,s) in w.steps.iter().enumerate(){ui.label(format!("{}. {} {:?}",i+1,s.action,s.params));}}
                 ui.horizontal(|ui|{accept=ui.button("Confirm and run").clicked();dismiss=ui.button("Cancel").clicked();});
             });
             if dismiss {
@@ -1603,6 +1583,9 @@ impl eframe::App for Orbit {
                     .stroke(Stroke::new(1., accent.gamma_multiply(0.18))),
             )
             .show(ctx, |ui| {
+                if let Some(start) = self.closing {
+                    ui.set_opacity((1. - start.elapsed().as_secs_f32() / 0.1).max(0.));
+                }
                 self.header(ui, ctx, accent);
                 if self.settings {
                     self.studio(ui, accent, fg);
@@ -1727,17 +1710,177 @@ fn edit_map(ui: &mut egui::Ui, map: &mut std::collections::BTreeMap<String, Stri
             }
         });
     }
-    if let Some((old, new)) = replace {
-        if !new.is_empty() {
-            if let Some(v) = map.remove(&old) {
-                map.insert(new, v);
-            }
-        }
+    if let Some((old, new)) = replace
+        && !new.is_empty()
+        && let Some(v) = map.remove(&old)
+    {
+        map.insert(new, v);
     }
     if let Some(key) = remove {
         map.remove(&key);
     }
     if ui.small_button("+ Environment variable").clicked() {
         map.entry("ENV_NAME".into()).or_default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn app() -> Orbit {
+        Orbit::state(
+            Config::default(),
+            "/tmp/orbit-tests/settings.json".into(),
+            Context::default(),
+            orbit_platform::Native::default(),
+            false,
+            None,
+        )
+    }
+    fn input() -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1180., 800.),
+            )),
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn every_layout_and_studio_tab_produces_geometry() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.config.reduced_motion = true;
+        for mode in [Mode::Radial, Mode::Dock, Mode::Palette, Mode::Compact] {
+            let output = ctx.run(input(), |ctx| {
+                let (_, fg, accent) = app.theme(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| app.launcher(ui, mode, accent, fg));
+            });
+            assert!(!output.shapes.is_empty(), "{mode:?}");
+        }
+        for tab in 0..7 {
+            app.tab = tab;
+            let output = ctx.run(input(), |ctx| {
+                let (_, fg, accent) = app.theme(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| app.studio(ui, accent, fg));
+            });
+            assert!(!output.shapes.is_empty(), "Tab {tab}");
+        }
+    }
+    #[test]
+    fn editor_assignment_reordering_and_undo_change_real_configuration() {
+        let mut app = app();
+        let original = app.config.clone();
+        app.assign(0, "text.uuid");
+        assert_eq!(app.config.profiles[0].sectors[0].action, "text.uuid");
+        app.assign(1, "sector:0");
+        assert_eq!(app.config.profiles[0].sectors[1].action, "text.uuid");
+        app.history.undo(&mut app.config);
+        assert_eq!(app.config.profiles[0].sectors[0].action, "text.uuid");
+        app.history.undo(&mut app.config);
+        assert_eq!(app.config, original);
+    }
+    #[test]
+    fn keyboard_navigation_and_activation_use_the_dispatcher() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let mut i = input();
+        i.events.push(egui::Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        let _ = ctx.run(i, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.launcher(ui, Mode::Radial, Color32::LIGHT_BLUE, Color32::WHITE)
+            });
+        });
+        assert_eq!(app.keyboard, 1);
+        app.invoke(Sector::new("UUID", "#", "text.uuid"), false, &ctx);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.job.is_some() && Instant::now() < deadline {
+            app.poll(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.job.is_none());
+        assert_eq!(app.result.unwrap().clipboard.unwrap().len(), 36);
+    }
+    #[test]
+    fn themes_reduced_motion_confirmation_and_menu_lifecycle() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        for theme in THEMES {
+            app.config.theme = theme.into();
+            let (bg, fg, _) = app.theme(&ctx);
+            assert_ne!(bg, fg);
+        }
+        app.invoke(Sector::new("Delete", "X", "file.delete"), false, &ctx);
+        assert!(app.pending.is_some());
+        assert!(app.job.is_none());
+        app.config.reduced_motion = true;
+        app.pending = None;
+        app.close(&ctx);
+        assert!(app.closing.is_some());
+        app.config
+            .menus
+            .insert("Child".into(), vec![Sector::new("UUID", "#", "text.uuid")]);
+        app.invoke(Sector::new("Child", "+", "menu:Child"), false, &ctx);
+        assert_eq!(app.sectors()[0].action, "text.uuid");
+    }
+}
+
+fn drag_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    size: [f32; 2],
+    payload: String,
+    selected: bool,
+) -> egui::Response {
+    let response = ui.add_sized(
+        size,
+        egui::Button::new(label)
+            .selected(selected)
+            .sense(Sense::click_and_drag()),
+    );
+    response.dnd_set_drag_payload(payload);
+    response
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::*;
+    #[test]
+    fn draggable_actions_still_accept_clicks() {
+        let ctx = egui::Context::default();
+        let mut clicked = false;
+        // Separate frames emulate press/release; this catches overlapping drag-only widgets stealing clicks.
+        for pressed in [None, Some(true), Some(false)] {
+            let pos = egui::pos2(40., 25.);
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(400., 200.),
+                )),
+                ..Default::default()
+            };
+            input.events.push(egui::Event::PointerMoved(pos));
+            if let Some(pressed) = pressed {
+                input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::default(),
+                });
+            }
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    clicked |=
+                        drag_button(ui, "UUID", [200., 35.], "text.uuid".into(), false).clicked();
+                });
+            });
+        }
+        assert!(clicked, "Drag-enabled action must remain clickable");
     }
 }

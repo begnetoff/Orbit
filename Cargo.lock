@@ -2350,6 +2350,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "orbit-core",
+ "windows",
  "windows-sys 0.61.2",
 ]
 
