@@ -11,16 +11,35 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install NSIS
+        run: choco install nsis --no-progress -y
+      - name: Packaging path smoke test
+        shell: pwsh
+        run: |
+          # An OS executable is only a test fixture here; these packages are never uploaded.
+          $fixture = Join-Path $env:RUNNER_TEMP 'orbit packaging smoke'
+          New-Item -ItemType Directory -Force -Path $fixture | Out-Null
+          Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32/notepad.exe') -Destination (Join-Path $fixture 'orbit.exe')
+          Push-Location $fixture
+          try {
+            & (Join-Path $env:GITHUB_WORKSPACE 'scripts/package-windows.ps1') -RepoRoot $env:GITHUB_WORKSPACE -ExePath (Join-Path $fixture 'orbit.exe') -OutputDirectory (Join-Path $fixture 'packages')
+          } catch {
+            $message = $_.Exception.Message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error::$message"
+            throw
+          } finally {
+            Pop-Location
+          }
       - uses: dtolnay/rust-toolchain@1.91.1
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked
-      - name: Install NSIS
-        run: choco install nsis --no-progress -y
       - name: Package portable and installer
         shell: pwsh
         run: |
@@ -28,6 +47,10 @@ jobs:
           Push-Location $env:RUNNER_TEMP
           try {
             & (Join-Path $env:GITHUB_WORKSPACE 'scripts/package-windows.ps1') -RepoRoot $env:GITHUB_WORKSPACE
+          } catch {
+            $message = $_.Exception.Message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error::$message"
+            throw
           } finally {
             Pop-Location
           }

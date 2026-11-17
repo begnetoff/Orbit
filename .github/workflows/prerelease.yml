@@ -16,6 +16,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - shell: pwsh
         env:
           RELEASE_TAG: ${{ inputs.tag }}
@@ -32,6 +34,10 @@ jobs:
           Push-Location $env:RUNNER_TEMP
           try {
             & (Join-Path $env:GITHUB_WORKSPACE 'scripts/package-windows.ps1') -RepoRoot $env:GITHUB_WORKSPACE
+          } catch {
+            $message = $_.Exception.Message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error::$message"
+            throw
           } finally {
             Pop-Location
           }
