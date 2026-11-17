@@ -1,0 +1,13 @@
+[package]
+name = "orbit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+orbit-core = { path = "../orbit-core" }
+orbit-platform = { path = "../orbit-platform" }
+eframe = { version = "0.33", default-features = false, features = ["accesskit", "default_fonts", "glow", "x11", "wayland"] }
+clap = { version = "4", features = ["derive"] }

@@ -1,0 +1,19 @@
+[package]
+name = "orbit-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+sha2 = "0.10"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "tiff", "ico"] }
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+rand = "0.9"
+csv = "1"
+pulldown-cmark = "0.13"
+zip = { version = "4", default-features = false, features = ["deflate"] }
