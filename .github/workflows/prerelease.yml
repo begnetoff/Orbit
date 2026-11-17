@@ -26,14 +26,15 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked
       - run: choco install nsis --no-progress -y
-      - shell: pwsh
+      - name: Package portable and installer
+        shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist/Orbit | Out-Null
-          Copy-Item target/release/orbit.exe,README.md,LICENSE dist/Orbit
-          Copy-Item docs dist/Orbit -Recurse
-          Compress-Archive dist/Orbit/* dist/Orbit-Portable-x64.zip
-          & 'C:/Program Files (x86)/NSIS/makensis.exe' /WX /DEXE=../target/release/orbit.exe /DOUTPUT=../dist/Orbit-Setup-x64.exe packaging/orbit.nsi
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location $env:RUNNER_TEMP
+          try {
+            & (Join-Path $env:GITHUB_WORKSPACE 'scripts/package-windows.ps1') -RepoRoot $env:GITHUB_WORKSPACE
+          } finally {
+            Pop-Location
+          }
       - shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

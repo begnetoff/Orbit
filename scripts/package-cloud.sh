@@ -8,7 +8,8 @@ cp target/x86_64-pc-windows-gnu/release/orbit.exe README.md LICENSE dist/Orbit/
 cp -R docs dist/Orbit/
 rm -f dist/Orbit-Portable-x64.zip
 (cd dist/Orbit && zip -q -r ../Orbit-Portable-x64.zip .)
-makensis -WX -V2 -DEXE=../target/x86_64-pc-windows-gnu/release/orbit.exe -DOUTPUT=../dist/Orbit-Setup-x64.exe packaging/orbit.nsi
+orbit_root=$(pwd -P)
+makensis -WX -V2 "-DSOURCE_ROOT=$orbit_root" "-DEXE=$orbit_root/target/x86_64-pc-windows-gnu/release/orbit.exe" "-DOUTPUT=$orbit_root/dist/Orbit-Setup-x64.exe" "$orbit_root/packaging/orbit.nsi"
 (cd dist && sha256sum Orbit-Portable-x64.zip Orbit-Setup-x64.exe Orbit/orbit.exe > SHA256SUMS.txt)
 
 python3 - <<'PYINFO'

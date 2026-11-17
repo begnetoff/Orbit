@@ -1,11 +1,16 @@
 Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
+; Root every build-time path at the source tree, not makensis's working directory.
+; __FILEDIR__ can be relative too, so require callers to supply the absolute root.
+!ifndef SOURCE_ROOT
+  !error "Pass an absolute SOURCE_ROOT or invoke scripts/package-windows.ps1"
+!endif
 !ifndef EXE
-  !define EXE "..\target\release\orbit.exe"
+  !define EXE "${SOURCE_ROOT}/target/release/orbit.exe"
 !endif
 !ifndef OUTPUT
-  !define OUTPUT "..\dist\Orbit-Setup-x64.exe"
+  !define OUTPUT "${SOURCE_ROOT}/dist/Orbit-Setup-x64.exe"
 !endif
 Name "Orbit (alpha)"
 OutFile "${OUTPUT}"
@@ -14,7 +19,7 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
-!insertmacro MUI_PAGE_LICENSE "..\LICENSE"
+!insertmacro MUI_PAGE_LICENSE "${SOURCE_ROOT}/LICENSE"
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -26,8 +31,8 @@ Section "Orbit application (required)" SecCore
   SectionIn RO
   SetOutPath "$INSTDIR"
   File "${EXE}"
-  File "..\LICENSE"
-  File "..\README.md"
+  File "${SOURCE_ROOT}/LICENSE"
+  File "${SOURCE_ROOT}/README.md"
   CreateDirectory "$SMPROGRAMS\Orbit"
   CreateShortCut "$SMPROGRAMS\Orbit\Orbit.lnk" "$INSTDIR\orbit.exe"
   CreateShortCut "$SMPROGRAMS\Orbit\Orbit Settings.lnk" "$INSTDIR\orbit.exe" "--settings"

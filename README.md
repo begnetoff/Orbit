@@ -97,10 +97,18 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --locked
 cargo build --release --locked
-makensis packaging/orbit.nsi
+pwsh -NoProfile -File scripts/package-windows.ps1
 ```
 
-Create `dist` before the last command. Windows CI performs the complete sequence,
+The packaging script creates `dist`, verifies both the portable ZIP and NSIS installer,
+and writes SHA-256 checksums. It resolves inputs and outputs from the repository root,
+even when invoked from another working directory or a checkout path containing spaces.
+Use `-ExePath`, `-OutputDirectory`, or `-NsisPath` to override the defaults; executable
+and output paths are resolved relative to the repository root unless absolute.
+The standalone NSIS script requires an absolute `SOURCE_ROOT` define and accepts
+absolute `EXE` and `OUTPUT` overrides (create the output directory first when
+invoking NSIS directly).
+Windows CI performs the complete sequence,
 creates a portable ZIP and uploads artifacts. A separate manually triggered workflow
 only accepts explicit prerelease tags. It does not publish a stable release or sign
 binaries. No GitHub CI execution is claimed until the source can be pushed.

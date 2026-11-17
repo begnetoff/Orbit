@@ -24,15 +24,18 @@ jobs:
       - name: Package portable and installer
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist/Orbit | Out-Null
-          Copy-Item target/release/orbit.exe,README.md,LICENSE dist/Orbit
-          Copy-Item docs dist/Orbit -Recurse
-          Compress-Archive dist/Orbit/* dist/Orbit-Portable-x64.zip
-          & 'C:/Program Files (x86)/NSIS/makensis.exe' /WX /DEXE=../target/release/orbit.exe /DOUTPUT=../dist/Orbit-Setup-x64.exe packaging/orbit.nsi
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-FileHash dist/*.exe,dist/*.zip -Algorithm SHA256 | Format-List | Out-File dist/SHA256SUMS.txt
+          # Exercise packaging outside the checkout to guard against relative-path regressions.
+          Push-Location $env:RUNNER_TEMP
+          try {
+            & (Join-Path $env:GITHUB_WORKSPACE 'scripts/package-windows.ps1') -RepoRoot $env:GITHUB_WORKSPACE
+          } finally {
+            Pop-Location
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: Orbit-Windows-x64-alpha
-          path: dist/*
+          path: |
+            dist/Orbit-Portable-x64.zip
+            dist/Orbit-Setup-x64.exe
+            dist/SHA256SUMS.txt
           if-no-files-found: error
