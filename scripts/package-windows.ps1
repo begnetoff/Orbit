@@ -42,9 +42,12 @@ Compress-Archive -LiteralPath $contents -DestinationPath $portable -Force
 # Each argument stays a single string even when the checkout/output path has spaces.
 # Absolute paths avoid NSIS's platform-dependent current-directory handling.
 $switch = if ($IsWindows) { '/' } else { '-' }
-& $nsis "${switch}WX" "${switch}DSOURCE_ROOT=$RepoRoot" "${switch}DEXE=$exe" "${switch}DOUTPUT=$installer" $installerScript
-if ($LASTEXITCODE -ne 0) {
-    throw "NSIS packaging failed with exit code $LASTEXITCODE"
+$nsisOutput = & $nsis "${switch}WX" "${switch}DSOURCE_ROOT=$RepoRoot" "${switch}DEXE=$exe" "${switch}DOUTPUT=$installer" $installerScript 2>&1
+$nsisExitCode = $LASTEXITCODE
+$nsisOutput | ForEach-Object { Write-Host $_ }
+if ($nsisExitCode -ne 0) {
+    $details = ($nsisOutput | Select-Object -Last 12) -join "`n"
+    throw "NSIS packaging failed with exit code ${nsisExitCode}: $details"
 }
 
 foreach ($package in @($portable, $installer)) {
