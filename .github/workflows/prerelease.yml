@@ -1,0 +1,48 @@
+name: Manual prerelease
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Prerelease tag (must contain alpha, beta or rc)'
+        required: true
+permissions:
+  contents: write
+jobs:
+  prerelease:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.91.1
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if ($env:RELEASE_TAG -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[0-9]+$') { throw 'Only explicit prerelease tags are allowed' }
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked
+      - run: choco install nsis --no-progress -y
+      - name: Package portable and installer
+        shell: pwsh
+        run: |
+          Push-Location $env:RUNNER_TEMP
+          try {
+            & (Join-Path $env:GITHUB_WORKSPACE 'scripts/package-windows.ps1') -RepoRoot $env:GITHUB_WORKSPACE
+          } catch {
+            $message = $_.Exception.Message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error::$message"
+            throw
+          } finally {
+            Pop-Location
+          }
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: gh release create "$env:RELEASE_TAG" dist/*.exe dist/*.zip --target "$env:GITHUB_SHA" --prerelease --title "Orbit $env:RELEASE_TAG" --notes "Experimental unsigned Windows build. See docs/validation.md for verification limits."

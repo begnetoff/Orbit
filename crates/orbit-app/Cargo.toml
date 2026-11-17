@@ -11,3 +11,7 @@ orbit-core = { path = "../orbit-core" }
 orbit-platform = { path = "../orbit-platform" }
 eframe = { version = "0.33", default-features = false, features = ["accesskit", "default_fonts", "glow", "x11", "wayland"] }
 clap = { version = "4", features = ["derive"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+
+[build-dependencies]
+embed-resource = "3"
